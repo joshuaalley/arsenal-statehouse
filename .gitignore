@@ -1,0 +1,14 @@
+# Large raw FEC bulk files (regenerate with fec/data-raw/download-fec.R)
+fec/data-raw/fec/
+
+# Geocoding cache + stray plot device output
+map/geocode-cache.csv
+**/Rplots.pdf
+
+# R session cruft
+.Rhistory
+.RData
+.Rproj.user/
+
+# NOTE: the small committed extracts (fec/data/*.csv), the rendered tables
+# (fec/output/*.html), the facility data (map/*.csv) and any map PNGs are not ignored

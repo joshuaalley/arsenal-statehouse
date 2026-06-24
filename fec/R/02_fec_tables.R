@@ -1,0 +1,117 @@
+## 02_fec_tables.R -- tidy extracts -> HTML tables (gt).  Run from replication/fec/ .
+## Reads data/*.csv (committed; built by 01_fec_build.R) and writes
+## output/pac-tables.html (self-contained, inline CSS).
+
+suppressPackageStartupMessages({
+  library(dplyr); library(readr); library(gt); library(htmltools)
+})
+
+firm_levels <- c("Lockheed", "Boeing", "Anduril", "Palantir")
+pac <- read_csv("data/pac_contributions.csv", show_col_types = FALSE) |>
+  mutate(firm = factor(firm, levels = firm_levels))
+
+## ---- Table 1: composition metrics, firm x cycle ----------------------------
+metrics <- pac |>
+  group_by(firm, cycle) |>
+  summarise(
+    total         = sum(amount),
+    n             = n_distinct(cand_id),
+    pct_R         = sum(amount[party_bucket == "R"]) / total * 100,
+    pct_D         = sum(amount[party_bucket == "D"]) / total * 100,
+    pct_incumbent = sum(amount[incumbency == "I"], na.rm = TRUE) / total * 100,
+    max_to_one    = max(amount),
+    .groups = "drop"
+  )
+top5 <- pac |>
+  group_by(firm, cycle) |>
+  arrange(desc(amount), .by_group = TRUE) |>
+  slice_head(n = 5) |>
+  summarise(top5 = sum(amount), .groups = "drop")
+metrics <- metrics |>
+  left_join(top5, by = c("firm", "cycle")) |>
+  mutate(top5_share = top5 / total * 100) |>
+  arrange(firm, cycle)
+
+tbl1 <- metrics |>
+  select(firm, cycle, total, n, pct_R, pct_D, pct_incumbent, top5_share, max_to_one) |>
+  gt(groupname_col = "firm", rowname_col = "cycle") |>
+  tab_header(
+    title    = "PAC contribution composition, by firm and cycle",
+    subtitle = "Direct contributions to federal candidates (FEC transaction types 24K/24Z)") |>
+  fmt_currency(c(total, max_to_one), decimals = 0) |>
+  fmt_number(n, decimals = 0) |>
+  fmt_number(c(pct_R, pct_D, pct_incumbent, top5_share), decimals = 1) |>
+  cols_label(total = "Total to candidates", n = "N recipients", pct_R = "% R",
+             pct_D = "% D", pct_incumbent = "% incumbent",
+             top5_share = "Top-5 share %", max_to_one = "Max to one") |>
+  tab_source_note(md(
+    "Percentages are dollar-weighted. Computed from FEC bulk data. "
+  )) |>
+  tab_source_note(md(
+    "*Lockheed / Boeing totals run ~2-3% above published OpenSecrets summaries because refunds are not netted here; cite OpenSecrets for those headline totals. Anduril / Palantir figures match FEC exactly.*"))
+
+## ---- Table 2: top recipients, neo-prime corporate PACs ---------------------
+recip <- pac |>
+  filter((firm == "Anduril"  & cycle %in% c("2022", "2024")) |
+         (firm == "Palantir" & cycle == "2024")) |>
+  group_by(firm, cycle) |>
+  arrange(desc(amount), .by_group = TRUE) |>
+  slice_head(n = 6) |>
+  ungroup() |>
+  mutate(grp = paste(firm, cycle)) |>
+  select(grp, recipient_name, party_bucket, office, incumbency, amount)
+
+tbl2 <- recip |>
+  gt(groupname_col = "grp", rowname_col = "recipient_name") |>
+  tab_header(
+    title    = "Top recipients -- neo-prime corporate PACs",
+    subtitle = "The defense-committee 'apex' pattern, straight from FEC records") |>
+  fmt_currency(amount, decimals = 0) |>
+  cols_label(party_bucket = "Party", office = "Chamber",
+             incumbency = "I/C/O", amount = "Amount") |>
+  tab_source_note(md("Chamber: H = House, S = Senate. I/C/O = incumbent / challenger / open."))
+
+## ---- Table 3: Palmer Luckey personal giving by vehicle ---------------------
+tbl3 <- NULL
+if (file.exists("data/luckey_contributions.csv")) {
+  luckey <- read_csv("data/luckey_contributions.csv", show_col_types = FALSE)
+  luckey_total <- sum(luckey$amount, na.rm = TRUE)
+  luckey_veh <- luckey |>
+    group_by(vehicle) |>
+    summarise(amount = sum(amount, na.rm = TRUE), n = n(), .groups = "drop") |>
+    mutate(share = amount / sum(amount) * 100) |>
+    arrange(desc(amount))
+
+  tbl3 <- luckey_veh |>
+    gt() |>
+    tab_header(
+      title    = "Palmer Luckey personal federal giving, by vehicle (2020-2024)",
+      subtitle = "Founder money: a parallel, ideological track -- contrast the corporate PAC above") |>
+    fmt_currency(amount, decimals = 0) |>
+    fmt_number(share, decimals = 1) |>
+    cols_label(vehicle = "Vehicle type", amount = "Total", n = "Records",
+               share = "% of total") |>
+    tab_source_note(sprintf(
+      "Top 100 records by amount; total %s USD. May include some joint-fundraising / earmark double-counting (report as 'more than 4 million USD'). All records name-disambiguated to Palmer Luckey.",
+      format(round(luckey_total), big.mark = ",")))
+}
+
+## ---- assemble self-contained HTML ------------------------------------------
+dir.create("output", showWarnings = FALSE)
+page <- tagList(
+  tags$head(tags$style(HTML(
+    "body{font-family:system-ui,Segoe UI,Arial,sans-serif;max-width:1000px;
+     margin:2rem auto;padding:0 1rem;color:#1a1a1a;}
+     h1{font-size:1.6rem;} h2{margin-top:2.2rem;font-size:1.2rem;}
+     .note{color:#555;font-size:.9rem;}"))),
+  tags$h1("Neo-primes vs. legacy defense PACs -- replication tables"),
+  tags$p(class = "note", HTML("Generated by <code>R/02_fec_tables.R</code> from FEC bulk data. See the README for full provenance and caveats.")),
+  tags$h2("Table 1. PAC contribution composition"),
+  HTML(as_raw_html(tbl1)),
+  tags$h2("Table 2. Top recipients (neo-prime PACs)"),
+  HTML(as_raw_html(tbl2)),
+  if (!is.null(tbl3)) tags$h2("Table 3. Founder giving by vehicle"),
+  if (!is.null(tbl3)) HTML(as_raw_html(tbl3))
+)
+save_html(page, "output/pac-tables.html")
+message("wrote output/pac-tables.html")
